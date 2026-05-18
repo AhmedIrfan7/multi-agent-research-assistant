@@ -1,0 +1,375 @@
+AI PROMPTS USED AND REASONING
+
+Research Assistant - Multi-Agent Business Research System
+Author: Ahmed Irfan
+
+
+OVERVIEW
+
+I used Claude (via Claude Code CLI) as my primary AI assistant throughout this
+project. Below is a detailed breakdown of the prompts I used at each stage,
+along with my reasoning for why I structured each prompt the way I did.
+
+
+STEP 1: Project Architecture and Scaffolding
+
+
+Prompt:
+"I need to build a multi-agent research assistant using LangGraph with 4
+specialized agents (Clarity, Research, Validator, Synthesis). Plan a full-stack
+architecture with Python/FastAPI backend and React frontend. Create the complete
+directory structure with proper Python package init files."
+
+My Reasoning:
+I started by asking for the overall architecture because I wanted to make sure
+the project structure was solid before writing any business logic. I chose
+FastAPI for the backend because it has first-class async support and automatic
+OpenAPI documentation, which makes the API easy to test. I chose React with
+Vite for the frontend because Vite offers fast hot module replacement and
+React is the standard for building interactive chat interfaces. Getting the
+directory layout right at the start prevents restructuring headaches later.
+
+
+STEP 2: Backend Dependencies
+
+
+Prompt:
+"Set up a requirements.txt with pinned minimum versions for langgraph,
+langchain-core, langchain-anthropic, anthropic, tavily-python, fastapi,
+uvicorn, pydantic, python-dotenv, and httpx."
+
+My Reasoning:
+I specifically chose these packages because the assignment calls for LangGraph
+(required), Tavily for search (preferred by the assignment), and Claude as the
+LLM. I used minimum version pins (>=) rather than exact pins so the project
+stays compatible with newer patch releases while still ensuring the features I
+depend on are available. python-dotenv handles environment variable management
+cleanly without hardcoding API keys.
+
+
+STEP 3: Configuration Module
+
+
+Prompt:
+"Create a config.py that loads API keys from a .env file using python-dotenv.
+Include a validation method that checks for required keys and returns error
+messages. Store all configurable values like model name, max validation
+attempts, confidence threshold, and CORS origins."
+
+My Reasoning:
+Centralizing configuration in one module means every agent and the server can
+import settings from a single source. The validation method runs at server
+startup so the user gets clear error messages immediately instead of cryptic
+failures when an agent tries to call an API mid-request. Making the confidence
+threshold and max attempts configurable means the system can be tuned without
+changing code.
+
+
+STEP 4: LangGraph State Schema
+
+
+Prompt:
+"Define a Pydantic-based LangGraph state schema called ResearchState. It needs
+fields for: messages (with add_messages reducer for conversation history),
+current_query, clarity_status (literal type with pending/clear/needs_clarification),
+clarification_question, research_findings, confidence_score, validation_result,
+validation_attempts, final_response, active_agent, and agent_trace list."
+
+My Reasoning:
+The state schema is the backbone of the LangGraph system because every agent
+reads from and writes to it. I used Pydantic for type safety and validation.
+The messages field uses LangGraph's add_messages reducer so conversation
+history accumulates correctly across turns. I added agent_trace as a list so
+the frontend can visualize which agents ran and in what order. Using Literal
+types for status fields prevents typos and makes routing logic explicit.
+
+
+STEP 5: Tavily Search Tool Wrapper
+
+
+Prompt:
+"Create a TavilySearchTool class that wraps the Tavily Python client. It should
+have a search method returning a structured SearchResponse dataclass with
+results, and a format_results_for_llm method that converts results into a
+readable string format. Handle all Tavily-specific exceptions (MissingAPIKeyError,
+InvalidAPIKeyError) with clear error messages."
+
+My Reasoning:
+I wrapped Tavily in its own class rather than calling it directly from the
+Research Agent because this follows the single-responsibility principle and
+makes the search functionality testable and swappable. The format_results_for_llm
+method prepares search results in a text format that Claude can process
+effectively, with numbered sources and clear labels. Catching Tavily-specific
+exceptions means the user gets helpful error messages instead of raw stack traces.
+
+
+STEP 6: Clarity Agent
+
+
+Prompt:
+"Create a ClarityAgent class that evaluates whether a user query is clear enough
+for research. The system prompt should instruct the LLM to check if a company
+name is provided, if the intent is understandable, and critically, if follow-up
+questions can be resolved using conversation history. The agent must return
+structured JSON with clarity_status, reasoning, clarification_question, and
+resolved_query fields."
+
+My Reasoning:
+The Clarity Agent is the gatekeeper of the pipeline. The most important design
+decision was making it conversation-history-aware. Without this, follow-up
+questions like "What about their competitors?" would always fail clarity checks
+even when the user already established which company they are discussing. I
+require JSON output from the LLM so the downstream routing logic can parse the
+result programmatically. The resolved_query field rewrites ambiguous references
+into self-contained queries so the Research Agent does not need conversation
+context to search effectively.
+
+
+STEP 7: Research Agent
+
+
+Prompt:
+"Build a ResearchAgent that takes a query, searches Tavily, passes the results
+to Claude for analysis, and returns structured findings with a confidence score.
+The system prompt should define confidence scoring guidelines (8-10 for multiple
+high-quality sources, 4-5 for partial info, 0-3 for very little relevance).
+Handle the case where this is a retry after validation failure by incorporating
+previous findings."
+
+My Reasoning:
+The Research Agent has the most complex job because it combines web search with
+LLM analysis. I defined explicit confidence scoring guidelines in the system
+prompt so the LLM produces consistent, calibrated scores that the routing logic
+can rely on. The threshold of 6 for direct-to-synthesis routing means only
+well-supported research skips validation. Including previous_findings in retry
+attempts ensures the agent builds on what it already found rather than starting
+from scratch, which produces better results with each iteration.
+
+
+STEP 8: Validator Agent
+
+
+Prompt:
+"Create a ValidatorAgent that assesses research quality across five criteria:
+relevance, completeness, specificity, source quality, and recency. It should
+return a validation_result (sufficient/insufficient), detailed reasoning,
+a list of missing aspects, and a suggested_search_query for retries."
+
+My Reasoning:
+The Validator acts as a quality gate between research and synthesis. Defining
+five explicit evaluation criteria in the system prompt prevents the LLM from
+rubber-stamping every result as "sufficient." The suggested_search_query field
+is important because it gives the Research Agent a refined query on retry,
+making each subsequent attempt more targeted. This creates a feedback loop
+where the system genuinely improves its research quality across iterations.
+
+
+STEP 9: Synthesis Agent
+
+
+Prompt:
+"Build a SynthesisAgent that takes research findings and produces a polished
+markdown response. The system prompt should instruct it to lead with a direct
+answer, use section headers, include specific facts and figures, acknowledge
+gaps honestly, and avoid repeating information from earlier conversation turns."
+
+My Reasoning:
+The Synthesis Agent is the only one the user directly sees, so its output
+quality defines the user experience. I instructed it to return plain markdown
+(not JSON) because the response goes directly into the chat interface where
+react-markdown renders it. The instruction to avoid repeating information from
+earlier turns is critical for multi-turn conversations; otherwise the user gets
+redundant information every time they ask a follow-up question.
+
+
+STEP 10-11: Graph Nodes and Conditional Routing
+
+
+Prompt:
+"Create graph node functions that wrap each agent. Each node should extract
+conversation history from state messages, call its agent, and return state
+updates. Then create three routing functions: route_after_clarity (to interrupt
+or research), route_after_research (to synthesis or validator based on confidence
+threshold), and route_after_validator (to synthesis, research retry, or synthesis
+if max attempts reached)."
+
+My Reasoning:
+I separated graph nodes from agent classes because nodes handle state
+translation (reading/writing the LangGraph state dict) while agents handle
+business logic (calling LLMs and tools). This separation makes each layer
+independently testable. The routing functions encode the exact decision logic
+from the assignment specification. I added logging in every routing function
+so the flow is traceable during development and debugging.
+
+
+STEP 12-13: Graph Assembly and Human-in-the-Loop
+
+
+Prompt:
+"Assemble the full LangGraph using StateGraph with all nodes and conditional
+edges. Use LangGraph's interrupt() function for the human-in-the-loop mechanism.
+When the Clarity Agent flags a query as ambiguous, route to a
+human_clarification_node that calls interrupt() with the clarification question.
+After the user responds, route back to the Clarity Agent for re-evaluation.
+Use MemorySaver as the checkpointer."
+
+My Reasoning:
+I used LangGraph's native interrupt() mechanism rather than building a custom
+polling system because it integrates cleanly with the checkpointer. When
+interrupt() fires, the graph state is saved automatically, and resuming with
+Command(resume=...) picks up exactly where it left off. Routing back to the
+Clarity Agent after clarification (rather than directly to Research) ensures
+the clarified query is properly validated before proceeding. MemorySaver is
+appropriate for a demo; in production, I would use a persistent checkpointer.
+
+
+STEP 14: Conversation Manager
+
+
+Prompt:
+"Create a ConversationManager class that wraps the compiled graph. It should
+manage thread IDs for multi-turn conversations, handle new messages vs.
+interrupt resumptions, detect when the graph has paused at an interrupt, and
+extract the clarification question from the snapshot tasks."
+
+My Reasoning:
+The ConversationManager provides a clean API between the FastAPI endpoints
+and the LangGraph internals. The caller just calls chat(message, thread_id)
+and gets back a result that either contains a response or a clarification
+question. All the complexity of graph streaming, interrupt detection, and
+state snapshot inspection is hidden inside this class. This abstraction makes
+the API endpoints trivial to write and keeps LangGraph details out of the
+HTTP layer.
+
+
+STEP 15: FastAPI Server
+
+
+Prompt:
+"Set up a FastAPI server with CORS, a lifespan handler that validates config
+and initializes the ConversationManager, a POST /api/chat endpoint that
+handles both new messages and clarification responses, a GET /api/history
+endpoint, and a GET /api/health endpoint. Add a global exception handler and
+async timeout wrapper for the chat endpoint."
+
+My Reasoning:
+I chose FastAPI because it generates automatic API documentation and handles
+async natively. The lifespan handler validates API keys at startup rather than
+failing on the first request. I wrapped the chat handler in asyncio.wait_for
+with a 120-second timeout because LLM calls through multiple agents can be
+slow, and we need to prevent requests from hanging indefinitely. The global
+exception handler ensures no unhandled exception returns a raw 500 to the
+frontend.
+
+
+STEP 16-18: React Frontend Components
+
+
+Prompt:
+"Build a React frontend with three main components: ChatInterface (message
+list with auto-scroll, textarea input, example query buttons for empty state),
+MessageBubble (renders user/assistant/system messages with markdown support
+via react-markdown), and AgentStatusTracker (shows the agent pipeline with
+color-coded pills indicating which agents have run and which is currently
+active)."
+
+My Reasoning:
+I structured the frontend into focused components rather than a monolithic
+App because it makes each piece independently maintainable. The ChatInterface
+handles the chat UX (scrolling, input, submission). MessageBubble handles
+rendering logic (markdown for assistant, plain text for user, error styling
+for system). AgentStatusTracker gives visual feedback during the multi-agent
+processing, so the user knows the system is working and can see which agent
+is active. The example query buttons lower the barrier to first interaction.
+
+
+STEP 19: useChat Hook
+
+
+Prompt:
+"Create a useChat React hook that manages all chat state: messages array,
+loading state, error state, agent trace, and thread ID. It should handle
+sending messages via fetch, detecting clarification responses, tracking the
+AbortController for request cancellation, and providing user-friendly error
+messages for network failures and timeouts."
+
+My Reasoning:
+Extracting all API communication into a custom hook follows React best
+practices and keeps components purely presentational. The AbortController
+pattern prevents memory leaks when the user navigates away during a long
+request. I tracked the pending clarification state in a ref (not state)
+because it needs to be read synchronously in the next sendMessage call
+without triggering a re-render. The getReadableError function translates
+technical errors (TypeError: Failed to fetch) into messages the user can
+actually act on.
+
+
+STEP 20: CSS Styling
+
+
+Prompt:
+"Create production-grade CSS for a dark-themed chat application. Use CSS
+custom properties for theming. Style the header with a gradient logo, the
+agent tracker with animated pills, message bubbles with role-specific colors,
+a typing indicator with bouncing dots, markdown content inside assistant
+messages, and a polished input area with focus ring. Add responsive breakpoints
+and smooth animations."
+
+My Reasoning:
+I chose a dark theme because it is standard for developer tools and AI
+interfaces, and it reduces eye strain during extended use. CSS custom
+properties make the theme centralized and changeable. The typing indicator
+with bouncing dots gives visual feedback that the system is processing.
+Color-coded agent pills create a clear visual language (purple for clarity,
+blue for research, amber for validation, green for synthesis). The responsive
+breakpoints ensure the interface works on mobile devices.
+
+
+STEP 21-23: Error Handling and Edge Cases
+
+
+Prompt:
+"Review all backend and frontend code for error handling gaps. Add a global
+exception handler to FastAPI, async timeout wrapping for the chat endpoint,
+AbortController with client-side timeout for fetch requests, and user-friendly
+error messages for all failure modes (network errors, API key issues, empty
+queries, timeout, server unavailable)."
+
+My Reasoning:
+Production-grade means the app should never show a raw error to the user.
+I added error handling at every layer: individual agent calls catch and
+recover gracefully, the conversation manager wraps the entire graph execution,
+FastAPI catches unhandled exceptions, and the frontend translates technical
+errors into actionable messages. The server-side 120-second timeout prevents
+runaway LLM calls from consuming resources indefinitely. The client-side
+130-second timeout (slightly longer than server-side) ensures the user always
+gets a response, even if the server timeout fires first.
+
+
+STEP 24: Testing and Verification
+
+
+Prompt:
+"Verify all Python imports resolve without errors by testing each module in
+isolation. Verify the LangGraph StateGraph accepts the Pydantic state schema.
+Verify the full graph compiles with all nodes and edges present. Verify the
+frontend builds without warnings or errors."
+
+My Reasoning:
+Before considering the project done, I verified that everything actually works
+together. I caught a critical issue where agent classes were being instantiated
+at module import time (before environment variables were loaded), which caused
+an immediate crash. I fixed this with a lazy initialization pattern that only
+creates agent instances when they are first needed. This kind of integration
+testing catches issues that unit tests on individual files would miss.
+
+
+SUMMARY OF TOOLS USED
+
+- Claude (via Claude Code CLI): Primary coding assistant for all implementation
+- LangGraph: Multi-agent orchestration framework
+- Anthropic Claude API: LLM backbone for all four agents
+- Tavily API: Web search for the Research Agent
+- FastAPI: Backend HTTP server
+- React + Vite: Frontend framework and build tool
+- react-markdown: Markdown rendering in chat bubbles
